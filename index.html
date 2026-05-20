@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Elite 3D Volcano</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;900&display=swap" rel="stylesheet">
+    
+    <!-- Import maps polyfill -->
+    <script async src="https://unpkg.com/es-module-shims@1.8.0/dist/es-module-shims.js"></script>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="overlay">
+        <h1 class="title">welcome</h1>
+    </div>
+    <div id="container"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        let container;
+        let camera, scene, renderer;
+        let composer;
+        let controls;
+        
+        let volcano;
+        let particles = [];
+        let time = 0;
+
+        init();
+        animate();
+
+        function init() {
+            container = document.getElementById('container');
+
+            // Scene
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x0a0000, 0.002);
+
+            // Camera
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 1, 10000);
+            camera.position.set(0, 150, 400);
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.toneMapping = THREE.ReinhardToneMapping;
+            container.appendChild(renderer.domElement);
+
+            // Post-processing (Bloom for Neon Effect)
+            const renderScene = new RenderPass(scene, camera);
+            const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 2.5, 0.5, 0.1);
+            
+            composer = new EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            // Lights
+            const ambientLight = new THREE.AmbientLight(0x221111);
+            scene.add(ambientLight);
+
+            const craterLight = new THREE.PointLight(0xff3300, 50000, 800);
+            craterLight.position.set(0, 80, 0);
+            scene.add(craterLight);
+            
+            const craterLight2 = new THREE.PointLight(0xff8800, 20000, 500);
+            craterLight2.position.set(0, 100, 0);
+            scene.add(craterLight2);
+
+            // Volcano Geometry (Cone)
+            const volcanoGeometry = new THREE.ConeGeometry(200, 150, 64, 32, true);
+            
+            // Displace geometry to make it look like a mountain
+            const pos = volcanoGeometry.attributes.position;
+            const vec = new THREE.Vector3();
+            for(let i = 0; i < pos.count; i++) {
+                vec.fromBufferAttribute(pos, i);
+                if (vec.y < 70) {
+                    // add noise
+                    const noise = Math.sin(vec.x * 0.1) * Math.cos(vec.z * 0.1) * 10;
+                    const noise2 = Math.sin(vec.x * 0.05) * Math.cos(vec.z * 0.05) * 15;
+                    vec.x += noise;
+                    vec.z += noise2;
+                    pos.setXYZ(i, vec.x, vec.y, vec.z);
+                }
+            }
+            volcanoGeometry.computeVertexNormals();
+
+            // Dark rock material with some red glow
+            const volcanoMaterial = new THREE.MeshStandardMaterial({
+                color: 0x110505,
+                roughness: 0.9,
+                metalness: 0.1,
+                wireframe: false
+            });
+
+            volcano = new THREE.Mesh(volcanoGeometry, volcanoMaterial);
+            volcano.position.y = 0;
+            scene.add(volcano);
+            
+            // Wireframe overlay for neon tech look
+            const wireframeMaterial = new THREE.MeshBasicMaterial({
+                color: 0xff1100,
+                wireframe: true,
+                transparent: true,
+                opacity: 0.15
+            });
+            const volcanoWire = new THREE.Mesh(volcanoGeometry, wireframeMaterial);
+            scene.add(volcanoWire);
+
+            // Ground plane
+            const groundGeometry = new THREE.PlaneGeometry(2000, 2000, 64, 64);
+            const gPos = groundGeometry.attributes.position;
+            for(let i = 0; i < gPos.count; i++) {
+                const z = Math.random() * 5 - 2.5;
+                gPos.setZ(i, z);
+            }
+            groundGeometry.computeVertexNormals();
+
+            const groundMaterial = new THREE.MeshStandardMaterial({
+                color: 0x050000,
+                roughness: 1,
+            });
+            const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+            ground.rotation.x = -Math.PI / 2;
+            ground.position.y = -75;
+            scene.add(ground);
+
+            // Particle System (Explosion & Sparks)
+            createParticles();
+
+            // Controls
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.maxPolarAngle = Math.PI / 2 - 0.05; // Don't go below ground
+            controls.minDistance = 200;
+            controls.maxDistance = 1000;
+            controls.autoRotate = true;
+            controls.autoRotateSpeed = 1.0;
+            controls.update();
+
+            // Event listener
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function createParticles() {
+            // Lava drops (large)
+            const lavaGeom = new THREE.BufferGeometry();
+            const lavaCount = 500;
+            const lavaPos = new Float32Array(lavaCount * 3);
+            const lavaVel = [];
+
+            for (let i = 0; i < lavaCount; i++) {
+                lavaPos[i * 3] = (Math.random() - 0.5) * 40;
+                lavaPos[i * 3 + 1] = 75 + Math.random() * 20; // Crater height
+                lavaPos[i * 3 + 2] = (Math.random() - 0.5) * 40;
+
+                lavaVel.push({
+                    x: (Math.random() - 0.5) * 2,
+                    y: Math.random() * 5 + 3, // upward burst
+                    z: (Math.random() - 0.5) * 2
+                });
+            }
+
+            lavaGeom.setAttribute('position', new THREE.BufferAttribute(lavaPos, 3));
+            
+            const lavaMat = new THREE.PointsMaterial({
+                color: 0xff3300,
+                size: 4,
+                transparent: true,
+                blending: THREE.AdditiveBlending
+            });
+
+            const lavaPoints = new THREE.Points(lavaGeom, lavaMat);
+            scene.add(lavaPoints);
+            
+            // Sparks (small, fast)
+            const sparkGeom = new THREE.BufferGeometry();
+            const sparkCount = 1500;
+            const sparkPos = new Float32Array(sparkCount * 3);
+            const sparkVel = [];
+
+            for (let i = 0; i < sparkCount; i++) {
+                sparkPos[i * 3] = (Math.random() - 0.5) * 30;
+                sparkPos[i * 3 + 1] = 75 + Math.random() * 10;
+                sparkPos[i * 3 + 2] = (Math.random() - 0.5) * 30;
+
+                sparkVel.push({
+                    x: (Math.random() - 0.5) * 4,
+                    y: Math.random() * 8 + 5,
+                    z: (Math.random() - 0.5) * 4
+                });
+            }
+            sparkGeom.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+            
+            const sparkMat = new THREE.PointsMaterial({
+                color: 0xffaa00,
+                size: 1.5,
+                transparent: true,
+                blending: THREE.AdditiveBlending
+            });
+            const sparkPoints = new THREE.Points(sparkGeom, sparkMat);
+            scene.add(sparkPoints);
+
+            particles.push({
+                mesh: lavaPoints,
+                velocities: lavaVel,
+                gravity: 0.05,
+                resetY: 75
+            });
+
+            particles.push({
+                mesh: sparkPoints,
+                velocities: sparkVel,
+                gravity: 0.03,
+                resetY: 75
+            });
+        }
+
+        function updateParticles() {
+            particles.forEach(p => {
+                const pos = p.mesh.geometry.attributes.position.array;
+                
+                for (let i = 0; i < p.velocities.length; i++) {
+                    // Update positions
+                    pos[i * 3] += p.velocities[i].x;
+                    pos[i * 3 + 1] += p.velocities[i].y;
+                    pos[i * 3 + 2] += p.velocities[i].z;
+                    
+                    // Apply gravity
+                    p.velocities[i].y -= p.gravity;
+
+                    // Reset if falls below crater or ground
+                    if (pos[i * 3 + 1] < -70) {
+                        pos[i * 3] = (Math.random() - 0.5) * 30;
+                        pos[i * 3 + 1] = p.resetY + Math.random() * 10;
+                        pos[i * 3 + 2] = (Math.random() - 0.5) * 30;
+                        
+                        p.velocities[i].y = Math.random() * 6 + 4;
+                    }
+                }
+                p.mesh.geometry.attributes.position.needsUpdate = true;
+            });
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.01;
+            
+            updateParticles();
+            controls.update();
+
+            // Pulse the crater light to simulate magma
+            scene.children.forEach(c => {
+                if(c.isPointLight) {
+                    c.intensity += Math.sin(time * 10) * 1000; // subtle flickering
+                }
+            });
+
+            // Use composer for bloom effect instead of standard renderer
+            composer.render();
+        }
+    </script>
+</body>
+</html>
